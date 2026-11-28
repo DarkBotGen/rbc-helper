@@ -39,6 +39,10 @@ local HttpService = getService("HttpService")
 local StarterGui = getService("StarterGui")
 local TextService = getService("TextService")
 local Lighting = getService("Lighting")
+local okVim, VirtualInputManager = pcall(getService, "VirtualInputManager")
+if not okVim then
+	VirtualInputManager = nil
+end
 
 if not isTestHarness and game.PlaceId ~= 1537690962 then
 	pcall(function()
@@ -109,6 +113,17 @@ local defaultCfg = {
 		timer = true,
 		fallbackDuration = 10,
 	},
+	blooms = {
+		highlight = true,
+		showInHud = true,
+		notify = false,
+	},
+	stinger = {
+		enabled = false,
+		interval = 10,
+		slot = 5,
+		keybind = "F",
+	},
 	misc = {
 		mobiletoggle = false,
 	},
@@ -151,6 +166,11 @@ local function loadConfig()
 	cfg.flames.refreshAge = math.clamp(math.round(cfg.flames.refreshAge * 10) / 10, 1.5, 4.5)
 	cfg.flames.maxRange = math.clamp(math.floor(cfg.flames.maxRange), 15, 45)
 	cfg.smiley.fallbackDuration = math.clamp(math.floor(cfg.smiley.fallbackDuration), 4, 20)
+	cfg.stinger.interval = math.clamp(math.round((tonumber(cfg.stinger.interval) or 10) * 10) / 10, 5, 30)
+	cfg.stinger.slot = math.clamp(math.floor(tonumber(cfg.stinger.slot) or 5), 1, 7)
+	if type(cfg.stinger.keybind) ~= "string" or cfg.stinger.keybind == "" then
+		cfg.stinger.keybind = "F"
+	end
 end
 
 local function saveConfig()
@@ -301,6 +321,10 @@ do
 	local playerSettingsEv = eventsFolder and eventsFolder:FindFirstChild("PlayerSettingsEvent")
 	if playerSettingsEv and playerSettingsEv.FireServer then
 		gameApi.PlayerSettingsEvent = playerSettingsEv
+	end
+	local playerActivesCmd = eventsFolder and eventsFolder:FindFirstChild("PlayerActivesCommand")
+	if playerActivesCmd then
+		gameApi.PlayerActivesCommand = playerActivesCmd
 	end
 end
 
@@ -603,6 +627,287 @@ function goldCogMonitor:Scan()
 	return found
 end
 
+-- Feature A2: Event-driven Bloom Monitor & 3D Highlighter (workspace.Happenings.PoppablePlants)
+local BLOOM_FOLDER_NAME = "RbcHelperBloomHighlights"
+local bloomMonitor = {
+	tracked = {},
+	activeVisuals = {},
+	rootFolder = nil,
+	bound = false,
+	onChange = nil,
+}
+
+function bloomMonitor:GetRootFolder()
+	if self.rootFolder and self.rootFolder.Parent then
+		return self.rootFolder
+	end
+	local old = workspace:FindFirstChild(BLOOM_FOLDER_NAME)
+	if old then
+		pcall(function()
+			old:Destroy()
+		end)
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = BLOOM_FOLDER_NAME
+	folder.Parent = workspace
+	self.rootFolder = folder
+	return folder
+end
+
+function bloomMonitor:RemoveVisual(bloom)
+	local entry = bloom and self.activeVisuals[bloom]
+	if entry then
+		self.activeVisuals[bloom] = nil
+		if entry.folder then
+			pcall(function()
+				entry.folder:Destroy()
+			end)
+		end
+	end
+end
+
+function bloomMonitor:ApplyVisual(bloom)
+	if not cfg.blooms.highlight or not bloom or not bloom.Parent then
+		self:RemoveVisual(bloom)
+		return
+	end
+	local stem = bloom:FindFirstChild("Stem")
+	local target = stem or bloom
+	local existing = self.activeVisuals[bloom]
+	if existing then
+		if existing.billboard and existing.billboard.Adornee ~= target then
+			pcall(function()
+				existing.billboard.Adornee = target
+			end)
+		end
+		return
+	end
+
+	local entryFolder = Instance.new("Folder")
+	entryFolder.Name = "BloomHighlight"
+	entryFolder.Parent = self:GetRootFolder()
+
+	local highlight = nil
+	pcall(function()
+		local hl = Instance.new("Highlight")
+		hl.Name = "BloomHighlight"
+		hl.Adornee = bloom
+		hl.FillColor = Color3.fromRGB(244, 114, 182)
+		hl.FillTransparency = 0.65
+		hl.OutlineColor = Color3.fromRGB(255, 225, 245)
+		hl.OutlineTransparency = 0.05
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Enabled = true
+		hl.Parent = entryFolder
+		highlight = hl
+	end)
+
+	local billboard = nil
+	pcall(function()
+		local gui = Instance.new("BillboardGui")
+		gui.Name = "BloomTagGui"
+		gui.Adornee = target
+		gui.AlwaysOnTop = true
+		gui.LightInfluence = 0
+		gui.MaxDistance = 350
+		gui.Size = UDim2.new(0, 84, 0, 22)
+		gui.StudsOffsetWorldSpace = Vector3.new(0, 4.5, 0)
+		gui.Enabled = true
+		gui.Parent = entryFolder
+
+		local frame = Instance.new("Frame")
+		frame.Name = "TagFrame"
+		frame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+		frame.BackgroundTransparency = 0.14
+		frame.BorderSizePixel = 0
+		frame.Size = UDim2.new(1, 0, 1, 0)
+		frame.Parent = gui
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 6)
+		corner.Parent = frame
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Thickness = 1.2
+		stroke.Color = Color3.fromRGB(244, 114, 182)
+		stroke.Transparency = 0.15
+		stroke.Parent = frame
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Name = "TitleLabel"
+		lbl.BackgroundTransparency = 1
+		lbl.Font = Enum.Font.GothamBold
+		lbl.Size = UDim2.new(1, 0, 1, 0)
+		lbl.Text = "BLOOM"
+		lbl.TextColor3 = Color3.fromRGB(255, 195, 235)
+		lbl.TextSize = 11
+		lbl.Parent = frame
+
+		billboard = gui
+	end)
+
+	self.activeVisuals[bloom] = {
+		folder = entryFolder,
+		highlight = highlight,
+		billboard = billboard,
+	}
+end
+
+function bloomMonitor:RefreshVisuals()
+	if not cfg.blooms.highlight then
+		local list = {}
+		for bloom in pairs(self.activeVisuals) do
+			table.insert(list, bloom)
+		end
+		for _, bloom in ipairs(list) do
+			self:RemoveVisual(bloom)
+		end
+		return
+	end
+	for bloom in pairs(self.tracked) do
+		if bloom and bloom.Parent then
+			self:ApplyVisual(bloom)
+		end
+	end
+end
+
+function bloomMonitor:BindPoppablePlants(folder)
+	connections:Cancel("bloomsAdded")
+	connections:Cancel("bloomsRemoved")
+	for bloom in pairs(self.tracked) do
+		self:RemoveVisual(bloom)
+	end
+	table.clear(self.tracked)
+	if not folder then
+		return
+	end
+	for _, child in ipairs(folder:GetChildren()) do
+		self.tracked[child] = self.tracked[child] or {}
+		self:ApplyVisual(child)
+	end
+	if folder.ChildAdded then
+		connections:Add("bloomsAdded", folder.ChildAdded:Connect(function(child)
+			self.tracked[child] = self.tracked[child] or {}
+			self:ApplyVisual(child)
+			if self.onChange then
+				self.onChange()
+			end
+		end))
+	end
+	if folder.ChildRemoved then
+		connections:Add("bloomsRemoved", folder.ChildRemoved:Connect(function(child)
+			self.tracked[child] = nil
+			self:RemoveVisual(child)
+			if self.onChange then
+				self.onChange()
+			end
+		end))
+	end
+end
+
+function bloomMonitor:BindHappenings(happenings)
+	connections:Cancel("happeningsAdded")
+	connections:Cancel("happeningsRemoved")
+	if not happenings then
+		self:BindPoppablePlants(nil)
+		return
+	end
+	self:BindPoppablePlants(happenings:FindFirstChild("PoppablePlants"))
+	if happenings.ChildAdded then
+		connections:Add("happeningsAdded", happenings.ChildAdded:Connect(function(sub)
+			if sub.Name == "PoppablePlants" then
+				self:BindPoppablePlants(sub)
+				if self.onChange then
+					self.onChange()
+				end
+			end
+		end))
+	end
+	if happenings.ChildRemoved then
+		connections:Add("happeningsRemoved", happenings.ChildRemoved:Connect(function(sub)
+			if sub.Name == "PoppablePlants" then
+				self:BindPoppablePlants(nil)
+				if self.onChange then
+					self.onChange()
+				end
+			end
+		end))
+	end
+end
+
+function bloomMonitor:Init()
+	self.bound = true
+	self:BindHappenings(workspace:FindFirstChild("Happenings"))
+end
+
+function bloomMonitor:Clear()
+	self.bound = false
+	connections:Cancel("happeningsAdded")
+	connections:Cancel("happeningsRemoved")
+	connections:Cancel("bloomsAdded")
+	connections:Cancel("bloomsRemoved")
+	local keys = {}
+	for bloom in pairs(self.activeVisuals) do
+		table.insert(keys, bloom)
+	end
+	for _, bloom in ipairs(keys) do
+		self:RemoveVisual(bloom)
+	end
+	table.clear(self.tracked)
+	if self.rootFolder then
+		pcall(function()
+			self.rootFolder:Destroy()
+		end)
+		self.rootFolder = nil
+	end
+end
+
+function bloomMonitor:Scan()
+	if not self.bound then
+		self:Init()
+	end
+	local found = {}
+	local stale = nil
+
+	for bloom, rec in pairs(self.tracked) do
+		local parent = bloom and bloom.Parent
+		if not bloom or not parent or parent.Name ~= "PoppablePlants" then
+			stale = stale or {}
+			table.insert(stale, bloom)
+		else
+			local stem = bloom:FindFirstChild("Stem")
+			local pos = getInstancePosition(stem) or getInstancePosition(bloom)
+			local fieldName = rec.fieldName
+			if pos and (not rec.lastPos or math.abs(pos.X - rec.lastPos.X) > 2 or math.abs(pos.Z - rec.lastPos.Z) > 2 or (rec.field and not rec.field.Parent)) then
+				local field = getFieldAt(pos)
+				rec.field = field
+				rec.lastPos = pos
+				fieldName = field and field.Name or "Unknown Field"
+				rec.fieldName = fieldName
+			end
+			if cfg.blooms.highlight then
+				self:ApplyVisual(bloom)
+			else
+				self:RemoveVisual(bloom)
+			end
+			table.insert(found, {
+				instance = bloom,
+				pos = pos,
+				fieldName = fieldName or "Unknown Field",
+			})
+		end
+	end
+
+	if stale then
+		for _, obj in ipairs(stale) do
+			self.tracked[obj] = nil
+			self:RemoveVisual(obj)
+		end
+	end
+
+	return found
+end
+
 -- Feature C: Reversible Hide Decorations (exact targets from fullscript.txt)
 local WORKSPACE_DECO_NAMES = {
 	"Amulets",
@@ -805,7 +1110,6 @@ local BLOCKED_LOCAL_FX = {
 	OrbExplode = true,
 	PartyPopper = true,
 	PetalShuriken = true,
-	PluckedPetal = true,
 	PopStar = true,
 	PorcelainDipperAbility = true,
 	PuffshroomSporeThrow = true,
@@ -828,15 +1132,28 @@ local ULTRA_ALLOWED_LOCAL_FX = {
 	PrecisionPopUp = true,
 	CogSawProjectile = true,
 	StickerTokenBeam = true,
+	PluckedPetal = true,
 }
+
+local function isBloomFxName(fxName)
+	if type(fxName) ~= "string" then
+		return false
+	end
+	return fxName == "PluckedPetal"
+		or string.find(fxName, "Bloom", 1, true) ~= nil
+		or string.find(fxName, "Poppable", 1, true) ~= nil
+end
 
 local LOW_GFX_SKIP_FOLDERS = {
 	Collectibles = true,
 	PlayerFlames = true,
 	Particles = true,
 	Happenings = true,
+	PoppablePlants = true,
+	Blooms = true,
 	PuffAssistantTokenHighlights = true,
 	RbcHelperSmileyHighlights = true,
+	RbcHelperBloomHighlights = true,
 }
 
 local function extractLocalFxName(arg1, arg2)
@@ -860,16 +1177,31 @@ local function isDescendantOf(inst, ancestor)
 	return false
 end
 
+local function isBloomOrPetalVisual(inst)
+	local cur = inst
+	while cur and cur ~= workspace do
+		local n = cur.Name
+		if n == "PoppablePlants" or n == "Happenings" or n == "Blooms" or n == "PetalPart" then
+			return true
+		end
+		if type(n) == "string" and (string.find(n, "Bloom", 1, true) ~= nil or string.find(n, "Poppable", 1, true) ~= nil) then
+			return true
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
 local function isProtectedHighlightPart(inst)
 	local p = inst and inst.Parent
 	while p and p ~= workspace do
-		if p.Name == "PuffAssistantTokenHighlights" or p.Name == "RbcHelperSmileyHighlights" then
+		if p.Name == "PuffAssistantTokenHighlights" or p.Name == "RbcHelperSmileyHighlights" or p.Name == "RbcHelperBloomHighlights" then
 			return true
 		end
 		p = p.Parent
 	end
 	local n = inst and inst.Name
-	return n == "TokenBeacon" or n == "SmileyDropBeam" or n == "SmileyBeacon"
+	return n == "TokenBeacon" or n == "SmileyDropBeam" or n == "SmileyBeacon" or n == "BloomBeam" or n == "BloomBeacon"
 end
 
 local fpsOptimizer = {
@@ -909,7 +1241,7 @@ function fpsOptimizer:ApplyLowGraphicsPart(desc)
 	if not self.lowGfxActive or not desc or not desc.Parent or self.savedPartVisuals[desc] then
 		return
 	end
-	if not desc:IsA("BasePart") or isProtectedHighlightPart(desc) then
+	if not desc:IsA("BasePart") or isProtectedHighlightPart(desc) or isBloomOrPetalVisual(desc) then
 		return
 	end
 	local char = localPlayer and localPlayer.Character
@@ -1289,7 +1621,7 @@ function fpsOptimizer:SetHideBees(enabled)
 end
 
 function fpsOptimizer:SyncParticlesInstance(inst)
-	if not inst or not inst.Parent then
+	if not inst or not inst.Parent or isBloomOrPetalVisual(inst) then
 		return
 	end
 	if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") then
@@ -1420,6 +1752,9 @@ function fpsOptimizer:SetFilterParticles(enabled)
 	_G.__rbcHelperLocalFxFilter = function(arg1, arg2)
 		local fxName = extractLocalFxName(arg1, arg2)
 		if not fxName then
+			return true
+		end
+		if isBloomFxName(fxName) then
 			return true
 		end
 		if cfg.perf.ultraFps then
@@ -2102,6 +2437,136 @@ local function syncSmartAutoDig()
 			task.wait(0.1)
 		end
 	end)
+end
+
+-- Auto Stinger Controller (Default Keybind: F, 10s interval, Slot 5 fallback)
+local stingerController = {
+	enabled = false,
+	lastUseClock = nil,
+	listeningForKey = false,
+	statusLabel = nil,
+	keybindBtn = nil,
+	lastStatusText = nil,
+	outOfStock = false,
+	slotKeycodes = {},
+}
+
+pcall(function()
+	stingerController.slotKeycodes[1] = Enum.KeyCode.One
+	stingerController.slotKeycodes[2] = Enum.KeyCode.Two
+	stingerController.slotKeycodes[3] = Enum.KeyCode.Three
+	stingerController.slotKeycodes[4] = Enum.KeyCode.Four
+	stingerController.slotKeycodes[5] = Enum.KeyCode.Five
+	stingerController.slotKeycodes[6] = Enum.KeyCode.Six
+	stingerController.slotKeycodes[7] = Enum.KeyCode.Seven
+end)
+
+function stingerController:GetStock()
+	local val = gameApi:Cache({ "Eggs", "Stinger" })
+	if type(val) == "number" then
+		return val
+	end
+	return nil
+end
+
+function stingerController:UpdateStatus(now)
+	if not self.statusLabel then
+		return
+	end
+	local key = tostring(cfg.stinger.keybind or "F")
+	local txt
+	if not self.enabled then
+		txt = "Status: OFF [" .. key .. "]"
+	elseif self.outOfStock then
+		txt = "Status: Out of Stingers [" .. key .. "]"
+	else
+		local interval = math.max(1, tonumber(cfg.stinger.interval) or 10)
+		local rem = self.lastUseClock and math.max(0, interval - ((now or os.clock()) - self.lastUseClock)) or 0
+		txt = string.format("Status: ON [%s] (Next: %.1fs)", key, rem)
+	end
+	if self.lastStatusText ~= txt then
+		self.lastStatusText = txt
+		self.statusLabel.Text = txt
+	end
+end
+
+function stingerController:UseStinger(now)
+	local stock = self:GetStock()
+	if stock ~= nil and stock <= 0 then
+		self.outOfStock = true
+		self:UpdateStatus(now)
+		return false
+	end
+	self.outOfStock = false
+
+	local triggered = false
+	local cmd = gameApi.PlayerActivesCommand
+	if cmd then
+		local ok = pcall(function()
+			if cmd.IsA and not cmd:IsA("RemoteEvent") and cmd.InvokeServer then
+				secureCall(cmd.InvokeServer, cmd, { Name = "Stinger" })
+			else
+				secureCall(cmd.FireServer, cmd, { Name = "Stinger" })
+			end
+		end)
+		triggered = ok
+	end
+
+	if not triggered and VirtualInputManager and VirtualInputManager.SendKeyEvent then
+		local slot = math.clamp(math.floor(tonumber(cfg.stinger.slot) or 5), 1, 7)
+		local kc = self.slotKeycodes[slot]
+		if kc ~= nil then
+			local okKey = pcall(function()
+				VirtualInputManager:SendKeyEvent(true, kc, false, localPlayer)
+				VirtualInputManager:SendKeyEvent(false, kc, false, localPlayer)
+			end)
+			triggered = okKey
+		end
+	end
+
+	if triggered then
+		self.lastUseClock = now or os.clock()
+		self:UpdateStatus(self.lastUseClock)
+		return true
+	end
+	self:UpdateStatus(now)
+	return false
+end
+
+function stingerController:Step(now)
+	if not self.enabled then
+		self:UpdateStatus(now)
+		return false
+	end
+	local curNow = now or os.clock()
+	local interval = math.max(1, tonumber(cfg.stinger.interval) or 10)
+	if not self.lastUseClock or (curNow - self.lastUseClock) >= interval then
+		return self:UseStinger(curNow)
+	end
+	self:UpdateStatus(curNow)
+	return false
+end
+
+function stingerController:SetEnabled(enabled)
+	self.enabled = enabled == true
+	threads:Cancel("stinger")
+	if self.enabled then
+		self:Step(os.clock())
+		threads:Add("stinger", function()
+			while not threads.closed and self.enabled do
+				self:Step(os.clock())
+				task.wait(0.1)
+			end
+		end)
+	else
+		self.outOfStock = false
+		self:UpdateStatus(os.clock())
+	end
+end
+
+function stingerController:Stop()
+	self.listeningForKey = false
+	self:SetEnabled(false)
 end
 
 -- Feature E: Digital Bee Smiley Duped Token 3D Highlight + Live Countdown Timer
@@ -2864,6 +3329,10 @@ local monitorState = {
 	list = {},
 	total = 0,
 	notified = {},
+	bloomList = {},
+	bloomTotal = 0,
+	notifiedBlooms = {},
+	lastHudMode = nil,
 }
 
 local color_ = Color3.fromRGB(16, 18, 24)
@@ -2876,6 +3345,9 @@ local TWEEN_FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirecti
 local goldColor = Color3.fromRGB(250, 204, 21)
 local goldText = Color3.fromRGB(254, 240, 138)
 local goldDot = Color3.fromRGB(253, 224, 71)
+local bloomColor = Color3.fromRGB(240, 95, 195)
+local bloomText = Color3.fromRGB(255, 195, 235)
+local bloomDot = Color3.fromRGB(244, 114, 182)
 
 local viewportSize = Vector2.new(1280, 720)
 pcall(function()
@@ -3955,6 +4427,19 @@ end, 165)
 
 monitorFolder.Toggle(true, true)
 
+local bloomFolder = helperTab.AddFolder("Bloom Monitor")
+local bloomStatusLabel = bloomFolder.AddLabel("Status: No Blooms on map")
+local bloomCountLabel = bloomFolder.AddLabel("Active Blooms: 0")
+
+controls.bloomHighlight = bloomFolder.AddSwitch("Highlight Blooms (3D)", function()
+	bloomMonitor:RefreshVisuals()
+end, "blooms", "highlight")
+
+controls.bloomShowInHud = bloomFolder.AddSwitch("Show Blooms in Top HUD", nil, "blooms", "showInHud")
+controls.bloomNotify = bloomFolder.AddSwitch("Notify On Bloom Spawn", nil, "blooms", "notify")
+
+bloomFolder.Toggle(true, true)
+
 local movementFolder = helperTab.AddFolder("Movement")
 local walkSpeedSlider, multiplierSlider
 
@@ -4083,6 +4568,79 @@ smileyFolder.AddLabel("Under 0.9s turns Red (1s activation)")
 
 smileyFolder.Toggle(true, true)
 
+local stingerFolder = helperTab.AddFolder("Auto Stinger (Slot 5)", true)
+local stingerStatusLabel = stingerFolder.AddLabel("Status: OFF [" .. tostring(cfg.stinger.keybind or "F") .. "]")
+stingerController.statusLabel = stingerStatusLabel
+
+controls.stingerEnabled = stingerFolder.AddSwitch("Auto Use Stinger", function(enabled)
+	stingerController:SetEnabled(enabled)
+end, "stinger", "enabled")
+
+controls.stingerInterval = stingerFolder.AddSlider("Interval (secs)", function()
+	stingerController:UpdateStatus(os.clock())
+end, 5, 30, "stinger", "interval", { Left = true, Decimal = true })
+
+local stingerKeybindBtn
+stingerKeybindBtn = stingerFolder.AddButton("Toggle Keybind: [" .. tostring(cfg.stinger.keybind or "F") .. "]", function()
+	if stingerController.listeningForKey then
+		stingerController.listeningForKey = false
+		stingerKeybindBtn.Text = "Toggle Keybind: [" .. tostring(cfg.stinger.keybind or "F") .. "]"
+		return
+	end
+	stingerController.listeningForKey = true
+	stingerKeybindBtn.Text = "Press any key... (Esc cancels)"
+end, 175)
+stingerController.keybindBtn = stingerKeybindBtn
+stingerFolder.AddLabel("Uses Stinger (Remote + Slot 5 fallback)")
+stingerController:UpdateStatus(os.clock())
+
+stingerFolder.Toggle(true, true)
+
+if UserInputService.InputBegan then
+	connections:Add("stingerKeybind", UserInputService.InputBegan:Connect(function(inputObj, gameProcessed)
+		if not inputObj or inputObj.UserInputType ~= Enum.UserInputType.Keyboard or not inputObj.KeyCode then
+			return
+		end
+		local kc = inputObj.KeyCode
+		local okName, rawName = pcall(function()
+			return kc.Name
+		end)
+		local keyName = okName and type(rawName) == "string" and rawName or nil
+		if not keyName then
+			local s = tostring(kc)
+			keyName = string.match(s, "KeyCode%.(.+)") or s
+		end
+		if not keyName or keyName == "Unknown" then
+			return
+		end
+		if stingerController.listeningForKey then
+			stingerController.listeningForKey = false
+			if keyName == "Escape" or keyName == "Backspace" then
+				stingerKeybindBtn.Text = "Toggle Keybind: [" .. tostring(cfg.stinger.keybind or "F") .. "]"
+				return
+			end
+			cfg.stinger.keybind = keyName
+			saveConfig()
+			stingerKeybindBtn.Text = "Toggle Keybind: [" .. keyName .. "]"
+			stingerController:UpdateStatus(os.clock())
+			ui.Notify("Auto Stinger", "Keybind set to [" .. keyName .. "]")
+			return
+		end
+		if gameProcessed then
+			return
+		end
+		if UserInputService.GetFocusedTextBox and UserInputService:GetFocusedTextBox() ~= nil then
+			return
+		end
+		local activeBind = tostring(cfg.stinger.keybind or "F")
+		if string.upper(keyName) == string.upper(activeBind) then
+			local nextState = not cfg.stinger.enabled
+			controls.stingerEnabled.Set(nextState)
+			ui.Notify("Auto Stinger", nextState and ("ON [" .. activeBind .. "] (Every " .. tostring(cfg.stinger.interval) .. "s)") or ("OFF [" .. activeBind .. "]"))
+		end
+	end))
+end
+
 -- Settings Tab
 local settingsFolder = settingsTab.AddFolder("Helper")
 
@@ -4120,6 +4678,13 @@ settingsFolder.AddButton("Reset All Settings", function()
 	controls.smileyBeam.Set(cfg.smiley.beam)
 	controls.smileyTimer.Set(cfg.smiley.timer)
 	controls.smileyFallbackDuration.Set(cfg.smiley.fallbackDuration)
+	controls.bloomHighlight.Set(cfg.blooms.highlight)
+	controls.bloomShowInHud.Set(cfg.blooms.showInHud)
+	controls.bloomNotify.Set(cfg.blooms.notify)
+	stingerController.listeningForKey = false
+	stingerKeybindBtn.Text = "Toggle Keybind: [" .. tostring(cfg.stinger.keybind or "F") .. "]"
+	controls.stingerEnabled.Set(cfg.stinger.enabled)
+	controls.stingerInterval.Set(cfg.stinger.interval)
 	controls.mobiletoggle.Set(cfg.misc.mobiletoggle)
 	ui.Notify("RBC Helper", "Settings reset to defaults")
 end, 145)
@@ -4191,7 +4756,9 @@ local function bindCameraDupedTokens(cam)
 end
 
 smileyHighlighter:InstallDupedSpawnTap()
+bloomMonitor.onChange = scheduleMonitorStep
 goldCogMonitor:Init()
+bloomMonitor:Init()
 bindMonstersFolder(workspace:FindFirstChild("Monsters"))
 flameController:BindFolder(workspace:FindFirstChild("PlayerFlames"))
 bindCameraDupedTokens(workspace.CurrentCamera or workspace:FindFirstChild("Camera"))
@@ -4210,6 +4777,9 @@ connections:Add("workspaceChildren", workspace.ChildAdded:Connect(function(child
 		scheduleMonitorStep()
 	elseif child.Name == "Monsters" then
 		bindMonstersFolder(child)
+		scheduleMonitorStep()
+	elseif child.Name == "Happenings" then
+		bloomMonitor:BindHappenings(child)
 		scheduleMonitorStep()
 	elseif child.Name == "PlayerFlames" then
 		flameController:BindFolder(child)
@@ -4249,10 +4819,35 @@ connections:Add("workspaceRemoved", workspace.ChildRemoved:Connect(function(chil
 		scheduleMonitorStep()
 	elseif child.Name == "Monsters" then
 		bindMonstersFolder(nil)
+	elseif child.Name == "Happenings" then
+		bloomMonitor:BindHappenings(nil)
+		scheduleMonitorStep()
 	elseif child.Name == "PlayerFlames" then
 		flameController:BindFolder(nil)
 	end
 end))
+
+local function formatFieldList(entries)
+	local counts, order = {}, {}
+	for _, entry in ipairs(entries) do
+		local name = entry.fieldName or "Unknown Field"
+		if not counts[name] then
+			counts[name] = 1
+			table.insert(order, name)
+		else
+			counts[name] += 1
+		end
+	end
+	local parts = {}
+	for _, name in ipairs(order) do
+		if counts[name] > 1 then
+			table.insert(parts, string.format("%s x%d", name, counts[name]))
+		else
+			table.insert(parts, name)
+		end
+	end
+	return table.concat(parts, ", ")
+end
 
 stepMonitor = function(skipMaintain)
 	local list = goldCogMonitor:Scan()
@@ -4271,8 +4866,26 @@ stepMonitor = function(skipMaintain)
 		end
 	end
 
+	local bloomList = bloomMonitor:Scan()
+	local liveBlooms = {}
+	for _, entry in ipairs(bloomList) do
+		liveBlooms[entry.instance] = true
+		if cfg.blooms.notify and not monitorState.notifiedBlooms[entry.instance] then
+			monitorState.notifiedBlooms[entry.instance] = true
+			ui.Notify("Bloom Spawned!", entry.fieldName)
+		end
+	end
+
+	for b in pairs(monitorState.notifiedBlooms) do
+		if not liveBlooms[b] then
+			monitorState.notifiedBlooms[b] = nil
+		end
+	end
+
 	monitorState.list = list
 	monitorState.total = #list
+	monitorState.bloomList = bloomList
+	monitorState.bloomTotal = #bloomList
 
 	local countText = "Active Golden Cogmowers: " .. #list
 	if monitorState.lastCountText ~= countText then
@@ -4280,35 +4893,61 @@ stepMonitor = function(skipMaintain)
 		goldCountLabel.Text = countText
 	end
 
+	local bloomCountText = "Active Blooms: " .. #bloomList
+	if monitorState.lastBloomCountText ~= bloomCountText then
+		monitorState.lastBloomCountText = bloomCountText
+		bloomCountLabel.Text = bloomCountText
+	end
+
+	local hasGold = #list > 0
+	local hasBlooms = #bloomList > 0
+	local bloomJoined = hasBlooms and formatFieldList(bloomList) or ""
+	local bloomStatusText = hasBlooms and ("Status: BLOOM in " .. bloomJoined) or "Status: No Blooms on map"
+	if monitorState.lastBloomStatusText ~= bloomStatusText then
+		monitorState.lastBloomStatusText = bloomStatusText
+		bloomStatusLabel.Text = bloomStatusText
+		bloomStatusLabel.TextColor3 = hasBlooms and bloomText or Color3.fromRGB(225, 230, 240)
+	end
+
 	local hudText
 	local badgeText
 	local statusText
-	local hasGold = #list > 0
+	local hudMode
 
 	if hasGold then
+		hudMode = "gold"
 		badgeText = #list == 1 and "GOLD!" or ("GOLD x" .. #list)
 		if #list == 1 then
 			local g = list[1]
 			hudText = string.format("GOLDEN COGMOWER: %s", g.fieldName)
 			statusText = "Status: GOLD COGMOWER in " .. g.fieldName
 		else
-			local fieldNames = {}
-			for _, g in ipairs(list) do
-				table.insert(fieldNames, g.fieldName)
-			end
-			local joined = table.concat(fieldNames, ", ")
+			local joined = formatFieldList(list)
 			hudText = string.format("GOLDEN COGMOWERS (%d): %s", #list, joined)
 			statusText = string.format("Status: %d GOLD COGMOWERS (%s)", #list, joined)
 		end
+		if cfg.blooms.showInHud and hasBlooms then
+			hudText = hudText .. string.format("  |  Blooms (%d): %s", #bloomList, bloomJoined)
+		end
+	elseif cfg.blooms.showInHud and hasBlooms then
+		hudMode = "bloom"
+		badgeText = #bloomList == 1 and "BLOOM!" or ("Bloom: " .. #bloomList)
+		if #bloomList == 1 then
+			hudText = "BLOOM: " .. bloomList[1].fieldName
+		else
+			hudText = string.format("BLOOMS (%d): %s", #bloomList, bloomJoined)
+		end
+		statusText = "Status: No Golden Cogmower on map"
 	else
+		hudMode = "idle"
 		badgeText = "Gold: 0"
 		hudText = "GOLDEN COGMOWER  |  None on map"
 		statusText = "Status: No Golden Cogmower on map"
 	end
 
-	if monitorState.lastHasGold ~= hasGold then
-		monitorState.lastHasGold = hasGold
-		if hasGold then
+	if monitorState.lastHudMode ~= hudMode then
+		monitorState.lastHudMode = hudMode
+		if hudMode == "gold" then
 			monitorStroke.Color = goldColor
 			monitorAccent.BackgroundColor3 = goldColor
 			monitorDotHalo.BackgroundColor3 = goldDot
@@ -4316,7 +4955,14 @@ stepMonitor = function(skipMaintain)
 			monitorMainText.TextColor3 = goldText
 			monitorBadge.BackgroundColor3 = goldColor
 			monitorBadge.TextColor3 = Color3.fromRGB(24, 24, 27)
-			monitorStatusLabel.TextColor3 = goldText
+		elseif hudMode == "bloom" then
+			monitorStroke.Color = bloomColor
+			monitorAccent.BackgroundColor3 = bloomColor
+			monitorDotHalo.BackgroundColor3 = bloomDot
+			monitorDot.BackgroundColor3 = bloomDot
+			monitorMainText.TextColor3 = bloomText
+			monitorBadge.BackgroundColor3 = bloomColor
+			monitorBadge.TextColor3 = Color3.fromRGB(24, 24, 27)
 		else
 			monitorStroke.Color = uicolor
 			monitorAccent.BackgroundColor3 = uicolor
@@ -4325,8 +4971,11 @@ stepMonitor = function(skipMaintain)
 			monitorMainText.TextColor3 = Color3.fromRGB(220, 226, 236)
 			monitorBadge.BackgroundColor3 = color_4
 			monitorBadge.TextColor3 = Color3.fromRGB(220, 225, 235)
-			monitorStatusLabel.TextColor3 = Color3.fromRGB(225, 230, 240)
 		end
+	end
+	if monitorState.lastHasGold ~= hasGold then
+		monitorState.lastHasGold = hasGold
+		monitorStatusLabel.TextColor3 = hasGold and goldText or Color3.fromRGB(225, 230, 240)
 	end
 
 	if monitorState.lastBadgeText ~= badgeText then
@@ -4370,12 +5019,14 @@ cleanup = function()
 	decorationsController:Restore()
 	fpsOptimizer:RestoreAll()
 	goldCogMonitor:Clear()
+	bloomMonitor:Clear()
 	flameController:UnbindRenderStep()
 	flameController:ReleaseGyro()
 	flameController:InvalidateTarget()
 	table.clear(flameController.tracked)
 	flameController.cachedField = nil
 	flameController.cachedFieldPos = nil
+	stingerController:Stop()
 	smileyHighlighter:ClearAll()
 	if ScreenGui and ScreenGui.Parent then
 		ScreenGui:Destroy()
@@ -4398,9 +5049,11 @@ api = {
 if isTestHarness then
 	api.walkSpeedController = walkSpeedController
 	api.goldCogMonitor = goldCogMonitor
+	api.bloomMonitor = bloomMonitor
 	api.decorationsController = decorationsController
 	api.fpsOptimizer = fpsOptimizer
 	api.flameController = flameController
+	api.stingerController = stingerController
 	api.smileyHighlighter = smileyHighlighter
 	api.monitorState = monitorState
 	api.monitorFrame = monitorFrame
@@ -4408,6 +5061,8 @@ if isTestHarness then
 	api.monitorBadge = monitorBadge
 	api.stepMonitor = stepMonitor
 	api.getSmileyTimerColor = getSmileyTimerColor
+	api.isBloomFxName = isBloomFxName
+	api.isBloomOrPetalVisual = isBloomOrPetalVisual
 end
 
 _G.rbcHelper = api

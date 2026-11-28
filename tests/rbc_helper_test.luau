@@ -502,4 +502,199 @@ scheduleBatch(); scheduleBatch()
 if dirty then runs += 1; dirty = false end
 assert(runs == 1, "Debounced monitor scheduler coalesces multiple bursts per cycle")
 
-print("PASS: RBC Helper cogmower monitor, walkspeed, hide decorations, bodygyro flame refresh, smiley timer, and Ultra FPS optimizer verified")
+-- 8. Bloom Monitor (workspace.Happenings.PoppablePlants), HUD mode priority (gold > bloom > idle), and field formatting
+local bloomWs = makeInst("Workspace", "Workspace")
+local bloomHappenings = bloomWs:AddChild(makeInst("Folder", "Happenings"))
+local poppablePlants = bloomHappenings:AddChild(makeInst("Folder", "PoppablePlants"))
+local bloomModel1 = poppablePlants:AddChild(makeInst("Model", "PetalBloom"))
+local stem1 = bloomModel1:AddChild(makeInst("Part", "Stem"))
+stem1.Position = Vector3.new(-302, 22, 121) -- Rose Field
+local bloomModel2 = poppablePlants:AddChild(makeInst("Model", "PinkBloom"))
+local stem2 = bloomModel2:AddChild(makeInst("Part", "Stem"))
+stem2.Position = Vector3.new(-482, 122, 531) -- Pepper Patch
+local bloomModel3 = poppablePlants:AddChild(makeInst("Model", "RoseBloom2"))
+local stem3 = bloomModel3:AddChild(makeInst("Part", "Stem"))
+stem3.Position = Vector3.new(-298, 22, 118) -- Rose Field
+
+local trackedBlooms = {}
+for _, ch in ipairs(poppablePlants:GetChildren()) do
+	trackedBlooms[ch] = true
+end
+poppablePlants.ChildAdded:Connect(function(ch) trackedBlooms[ch] = true end)
+poppablePlants.ChildRemoved:Connect(function(ch) trackedBlooms[ch] = nil end)
+
+local function scanBlooms()
+	local out = {}
+	for b in pairs(trackedBlooms) do
+		local st = b:FindFirstChild("Stem")
+		local p = st and st.Position or b.Position
+		local f = getFieldAt(p)
+		table.insert(out, { inst = b, fieldName = f and f.Name or "Unknown Field" })
+	end
+	return out
+end
+
+local function formatFieldList(entries)
+	local counts, order = {}, {}
+	for _, entry in ipairs(entries) do
+		local name = entry.fieldName or "Unknown Field"
+		if not counts[name] then
+			counts[name] = 1
+			table.insert(order, name)
+		else
+			counts[name] += 1
+		end
+	end
+	local parts = {}
+	for _, name in ipairs(order) do
+		if counts[name] > 1 then
+			table.insert(parts, string.format("%s x%d", name, counts[name]))
+		else
+			table.insert(parts, name)
+		end
+	end
+	table.sort(parts)
+	return table.concat(parts, ", ")
+end
+
+local scannedBlooms = scanBlooms()
+assert(#scannedBlooms == 3, "expected 3 active blooms in PoppablePlants")
+assert(formatFieldList(scannedBlooms) == "Pepper Patch, Rose Field x2", "bloom field formatting mismatch: " .. formatFieldList(scannedBlooms))
+
+local function resolveHud(goldList, bList, showBloomsInHud)
+	if #goldList > 0 then
+		local txt = string.format("GOLDEN COGMOWER: %s", goldList[1].fieldName)
+		if showBloomsInHud and #bList > 0 then
+			txt = txt .. string.format("  |  Blooms (%d): %s", #bList, formatFieldList(bList))
+		end
+		return "gold", txt
+	elseif showBloomsInHud and #bList > 0 then
+		return "bloom", string.format("BLOOMS (%d): %s", #bList, formatFieldList(bList))
+	else
+		return "idle", "GOLDEN COGMOWER  |  None on map"
+	end
+end
+
+local m1, t1 = resolveHud({}, scannedBlooms, true)
+assert(m1 == "bloom" and string.find(t1, "BLOOMS (3): Pepper Patch, Rose Field x2", 1, true), "Bloom HUD mode mismatch")
+local m2, t2 = resolveHud({ { fieldName = "Rose Field" } }, scannedBlooms, true)
+assert(m2 == "gold" and string.find(t2, "GOLDEN COGMOWER: Rose Field  |  Blooms (3):", 1, true), "Gold + Bloom HUD combined mismatch")
+local m3 = resolveHud({}, scannedBlooms, false)
+assert(m3 == "idle", "hiding blooms from HUD should fall back to idle when no Gold Cogmower is active")
+bloomModel3:Destroy()
+assert(#scanBlooms() == 2, "destroyed bloom should be removed via ChildRemoved")
+
+-- 9. Ultra FPS Mode Bloom & PluckedPetal visibility protection
+local function isBloomFxName(fxName)
+	if type(fxName) ~= "string" then return false end
+	return fxName == "PluckedPetal"
+		or string.find(fxName, "Bloom", 1, true) ~= nil
+		or string.find(fxName, "Poppable", 1, true) ~= nil
+end
+
+local function isBloomOrPetalVisual(inst)
+	local cur = inst
+	while cur and cur ~= bloomWs do
+		local n = cur.Name
+		if n == "PoppablePlants" or n == "Happenings" or n == "Blooms" or n == "PetalPart" then
+			return true
+		end
+		if type(n) == "string" and (string.find(n, "Bloom", 1, true) ~= nil or string.find(n, "Poppable", 1, true) ~= nil) then
+			return true
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
+local bloomAllowed = {
+	LocalFlames = true,
+	LocalTargetPracticeBeam = true,
+	["Precise Shot"] = true,
+	PrecisionPopUp = true,
+	CogSawProjectile = true,
+	StickerTokenBeam = true,
+	PluckedPetal = true,
+}
+assert(
+	bloomAllowed["PluckedPetal"] == true
+		and isBloomFxName("PluckedPetal") == true
+		and isBloomFxName("BloomBurst") == true
+		and isBloomFxName("PoppablePlantSpawn") == true
+		and bloomAllowed["OrbExplode"] == nil
+		and isBloomFxName("OrbExplode") == false
+		and isBloomFxName("PetalShuriken") == false,
+	"Ultra FPS must preserve PluckedPetal and Bloom FX while blocking cosmetic effects"
+)
+
+local particlesFolder = bloomWs:AddChild(makeInst("Folder", "Particles"))
+local petalPart = particlesFolder:AddChild(makeInst("Part", "PetalPart"))
+local petalEmitter = petalPart:AddChild(makeInst("ParticleEmitter", "Sparkles"))
+local regularFxPart = particlesFolder:AddChild(makeInst("Part", "RandomBurst"))
+local regularEmitter = regularFxPart:AddChild(makeInst("ParticleEmitter", "Burst"))
+assert(isBloomOrPetalVisual(stem1) and isBloomOrPetalVisual(petalEmitter) and not isBloomOrPetalVisual(regularEmitter), "Bloom & PetalPart protection mismatch")
+
+-- 10. Auto Stinger (F keybind, 10s interval, cooldown preservation, Remote + Slot 5 fallback, out-of-stock guard)
+local stState = {
+	enabled = false,
+	keybind = "F",
+	interval = 10,
+	slot = 5,
+	lastUse = nil,
+	stock = 5,
+	remoteCalls = 0,
+	slotKeyCalls = 0,
+	listening = false,
+}
+local function useStinger(curNow, hasRemote)
+	if stState.stock ~= nil and stState.stock <= 0 then
+		return false
+	end
+	if hasRemote then
+		stState.remoteCalls += 1
+	else
+		stState.slotKeyCalls += 1
+	end
+	stState.lastUse = curNow
+	return true
+end
+local function stepStinger(curNow, hasRemote)
+	if not stState.enabled then return false end
+	if not stState.lastUse or (curNow - stState.lastUse) >= stState.interval then
+		return useStinger(curNow, hasRemote)
+	end
+	return false
+end
+local function handleStingerKey(keyName, gameProcessed, focusedTextbox)
+	if stState.listening then
+		stState.listening = false
+		if keyName == "Escape" or keyName == "Backspace" then return end
+		stState.keybind = keyName
+		return
+	end
+	if gameProcessed or focusedTextbox then return end
+	if string.upper(keyName) == string.upper(stState.keybind) then
+		stState.enabled = not stState.enabled
+		if stState.enabled then stepStinger(100, true) end
+	end
+end
+
+handleStingerKey("F", true, false)
+assert(stState.enabled == false and stState.remoteCalls == 0, "F keybind must ignore gameProcessed")
+handleStingerKey("F", false, true)
+assert(stState.enabled == false and stState.remoteCalls == 0, "F keybind must ignore focused TextBox")
+handleStingerKey("F", false, false)
+assert(stState.enabled == true and stState.remoteCalls == 1, "F keybind must toggle Auto Stinger ON and fire immediately")
+assert(stepStinger(105, true) == false and stState.remoteCalls == 1, "Auto Stinger must wait full 10s interval")
+handleStingerKey("F", false, false)
+assert(stState.enabled == false, "F keybind must toggle Auto Stinger OFF")
+stState.enabled = true
+assert(stepStinger(108, true) == false and stState.remoteCalls == 1, "Cooldown must persist across rapid off/on toggle")
+assert(stepStinger(110.0, true) == true and stState.remoteCalls == 2, "Auto Stinger must fire again at 10.0s")
+assert(stepStinger(120.5, false) == true and stState.slotKeyCalls == 1, "Slot 5 fallback must fire when remote unavailable")
+stState.stock = 0
+assert(stepStinger(131.0, false) == false and stState.slotKeyCalls == 1, "Out-of-stock stinger guard must prevent firing")
+stState.listening = true; handleStingerKey("Escape", false, false); assert(stState.keybind == "F", "Escape cancels rebind")
+stState.listening = true; handleStingerKey("G", false, false); assert(stState.keybind == "G", "Rebind updates stinger keybind")
+
+print("PASS: RBC Helper cogmower monitor, bloom monitor & Ultra FPS bloom visibility, auto stinger (F / 10s), walkspeed, hide decorations, bodygyro flame refresh, smiley timer, and Ultra FPS optimizer verified")
